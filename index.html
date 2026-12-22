@@ -21,6 +21,16 @@
   .item .sw { width: 22px; height: 22px; border-radius: 50%; }
   .item b { flex: 1; }
   #quit { position: fixed; top: 10px; right: 10px; }
+  .tree { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; width: min(560px, 94vw); }
+  .tree h3 { margin: 4px 0 0; font-size: 16px; }
+  .col { display: grid; gap: 8px; align-content: start; }
+  .ach { position: relative; padding: 9px 10px; border-radius: 12px; background: #0005; border: 2px solid #ffffff22; font-size: 14px; line-height: 1.35; }
+  .ach b { display: block; font-size: 15px; }
+  .ach.done { border-color: #f2c14e; box-shadow: 0 0 12px #f2c14e88; background: #f2c14e22; }
+  .ach.lock { opacity: .45; }
+  .col .ach:not(:first-of-type)::before { content: ""; position: absolute; left: 50%; top: -10px; height: 8px; border-left: 2px solid #ffffff44; }
+  .root { width: min(270px, 70vw); }
+  #toast { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 9; padding: 10px 18px; border-radius: 14px; background: #1a1430ee; border: 2px solid #f2c14e; box-shadow: 0 0 16px #f2c14e88; font-weight: bold; pointer-events: none; transition: opacity .4s; }
 </style>
 <canvas id="c"></canvas>
 <div id="menu" class="panel">
@@ -30,7 +40,7 @@
   <div class="bar"><i id="b1"></i><span id="t1"></span></div>
   <div class="bar"><i id="b2"></i><span id="t2"></span></div>
   <div class="row"><button id="go" class="main">시작</button><button id="prac">연습</button><button id="set">설정</button></div>
-  <button id="shopBtn">🛒 상점</button>
+  <div class="row"><button id="shopBtn">🛒 상점</button><button id="achBtn">🏆 업적</button></div>
 </div>
 <div id="shop" class="panel" hidden>
   <h1>상점</h1>
@@ -46,6 +56,17 @@
   <label>첫 박자(초) <input id="first" type="number" value="0" step="0.01"></label>
   <button id="back">확인</button>
 </div>
+<div id="achs" class="panel" hidden>
+  <h1>🏆 업적</h1>
+  <div id="achCount"></div>
+  <div id="achRoot" class="root"></div>
+  <div class="tree">
+    <div class="col" id="colA"><h3>🗺️ 모험의 길</h3></div>
+    <div class="col" id="colB"><h3>🎯 실력의 길</h3></div>
+  </div>
+  <button id="achBack">돌아가기</button>
+</div>
+<div id="toast" hidden></div>
 <button id="quit" hidden>✕</button>
 <script>
 const STAGES = [
@@ -78,21 +99,88 @@ const MUSIC = [
 // ===== 상점 스킨: 여기에 추가하면 상점에 나옵니다 =====
 const SKINS = [
   { id: "basic", name: "불과 얼음", price: 0, a: "#ff6a3d", b: "#5ab8ff" },
-  { id: "bolt", name: "번개", price: 100, a: "#ffe14d", b: "#b46bff", trail: "bolt" }
+  { id: "gold", name: "황금돼지와 동전", price: 50, a: "#ffd23f", b: "#f0a92a", shape: "pigcoin", tag: " 💰클리어 코인 2배", double: true },
+  { id: "bolt", name: "번개", price: 100, a: "#ffe14d", b: "#b46bff", trail: "bolt", tag: " ⚡트레일" }
 ];
 let FIRE = "#ff6a3d", ICE = "#5ab8ff", SKIN = SKINS[0];
 const GOLD = "#f2c14e";
 function useSkin() {
+  // 예전 돼지·동전 스킨을 산 경우 황금돼지와 동전으로 바꿔 줘요
+  if (save.owned && save.owned.some(id => id === "pig" || id === "coin") && !save.owned.includes("gold")) save.owned.push("gold");
+  if (save.skin === "pig" || save.skin === "coin") save.skin = "gold";
   SKIN = SKINS.find(k => k.id === save.skin) || SKINS[0];
   FIRE = SKIN.a; ICE = SKIN.b;
 }
 const TURN = { S: 0, L: -90, R: 90, l: -45, r: 45 }, FAST = 1.25;
 const $ = id => document.getElementById(id), c = $("c"), g = c.getContext("2d");
-let clearAt = 0, clearMsg = "", dust = [];
+let clearAt = 0, clearMsg = "", dust = [], goods = 0;
 let ac, out, buf, songMap, T, i, p0, begin, cp, mode = "menu", practice, tries, taps, marks, pops, bits, deadAt, camX, camY;
 let n = 0, st = STAGES[0], save = {};
 try { save = JSON.parse(localStorage.getItem("orbit") || "{}"); } catch {}
 const store = () => { try { localStorage.setItem("orbit", JSON.stringify(save)); } catch {} };
+// ===== 업적: 첫걸음에서 시작해 두 갈래로 나뉘어요. 앞 업적을 달성해야 다음 업적이 열려요 =====
+// need: 먼저 달성해야 하는 업적, ok: 달성 조건, coin: 보상
+const cleared = k => (save["n" + k] || 0) >= 100;
+const ACHS = [
+  { id: "start", name: "첫걸음", desc: "1스테이지 깨기", coin: 20, ok: () => cleared(0) },
+  // 🗺️ 모험의 길 (A)
+  { id: "a1", line: "A", need: "start", name: "언덕 넘기", desc: "2스테이지 깨기", coin: 30, ok: () => cleared(1) },
+  { id: "a2", line: "A", need: "a1", name: "계단 오르기", desc: "3스테이지 깨기", coin: 40, ok: () => cleared(2) },
+  { id: "a3", line: "A", need: "a2", name: "톱니 정복", desc: "4스테이지 깨기", coin: 50, ok: () => cleared(3) },
+  { id: "a4", line: "A", need: "a3", name: "급류 타기", desc: "5스테이지 깨기", coin: 60, ok: () => cleared(4) },
+  { id: "a5", line: "A", need: "a4", name: "폭풍 돌파", desc: "6스테이지 깨기", coin: 80, ok: () => cleared(5) },
+  { id: "a6", line: "A", need: "a5", name: "소용돌이 정복", desc: "7스테이지 깨기", coin: 120, ok: () => cleared(6) },
+  // 🎯 실력의 길 (B)
+  { id: "b1", line: "B", need: "start", name: "연습벌레", desc: "연습 모드로 아무 스테이지나 깨기", coin: 30, ok: () => save.st.prac >= 1 },
+  { id: "b2", line: "B", need: "b1", name: "정확왕", desc: "한 판에 '정확' 30번", coin: 40, ok: () => save.st.good >= 30 },
+  { id: "b3", line: "B", need: "b2", name: "한 방에!", desc: "시도 1번 만에 스테이지 깨기", coin: 60, ok: () => save.st.one },
+  { id: "b4", line: "B", need: "b3", name: "쇼핑왕", desc: "상점에서 스킨 사기", coin: 50, ok: () => save.st.buy },
+  { id: "b5", line: "B", need: "b4", name: "끈기왕", desc: "모두 합쳐 30분 플레이", coin: 100, ok: () => save.st.time >= 1800 }
+];
+save.st = Object.assign({ prac: 0, good: 0, one: false, buy: false, time: 0 }, save.st);
+save.ach = save.ach || [];
+const hasAch = id => save.ach.includes(id);
+const openA = a => !a.need || hasAch(a.need);
+let toasts = [], toastOn = false;
+function toast(msg) {
+  toasts.push(msg);
+  if (toastOn) return;
+  const next = () => {
+    if (!toasts.length) { toastOn = false; $("toast").hidden = true; return; }
+    toastOn = true; $("toast").textContent = toasts.shift(); $("toast").hidden = false;
+    if (ac) [784, 988, 1319].forEach((f, k) => beep(f, ac.currentTime + k * 0.08, 0.15, 0.4, f, "triangle"));
+    setTimeout(next, 2600);
+  };
+  next();
+}
+// 조건을 확인해서 열린 업적을 달성시켜요. 하나 달성하면 다음 것도 바로 다시 확인해요
+function checkAch() {
+  let more = true;
+  while (more) {
+    more = false;
+    for (const a of ACHS) if (!hasAch(a.id) && openA(a) && a.ok()) {
+      save.ach.push(a.id); save.coins += a.coin; more = true;
+      toast("🏆 업적 달성! " + a.name + "  +" + a.coin + "코인");
+    }
+  }
+  store();
+}
+function achPage() {
+  $("menu").hidden = true; $("achs").hidden = false;
+  $("achCount").textContent = save.ach.length + " / " + ACHS.length + " 달성   🪙 " + save.coins;
+  const card = a => {
+    const d = document.createElement("div");
+    if (hasAch(a.id)) { d.className = "ach done"; d.innerHTML = `<b>✅ ${a.name}</b>${a.desc}<br>🪙 ${a.coin} 받음`; }
+    else if (openA(a)) { d.className = "ach"; d.innerHTML = `<b>⭐ ${a.name}</b>${a.desc}<br>🪙 ${a.coin}`; }
+    else { d.className = "ach lock"; d.innerHTML = `<b>🔒 ???</b>앞 업적을 먼저 달성하세요<br>🪙 ${a.coin}`; }
+    return d;
+  };
+  $("achRoot").replaceChildren(card(ACHS[0]));
+  for (const L of ["A", "B"]) {
+    const col = $("col" + L); col.querySelectorAll(".ach").forEach(e => e.remove());
+    ACHS.filter(a => a.line === L).forEach(a => col.append(card(a)));
+  }
+}
 // ===== 플레이 시간 보상: PLAY_SEC초 플레이할 때마다 PLAY_COIN코인 =====
 const PLAY_SEC = 300, PLAY_COIN = 10;
 let lastFrame = performance.now(), lastTap = -1e9, rewardAt = -1e9;
@@ -147,7 +235,8 @@ function show(msg = "") {
   const a = save["n" + n] || 0, b = save["p" + n] || 0;
   $("b1").style.width = a + "%"; $("t1").textContent = "일반 " + a + "%";
   $("b2").style.width = b + "%"; $("t2").textContent = "연습 " + b + "%";
-  $("menu").hidden = false; $("opt").hidden = $("quit").hidden = $("shop").hidden = true;
+  $("menu").hidden = false; $("opt").hidden = $("quit").hidden = $("shop").hidden = $("achs").hidden = true;
+  checkAch();
 }
 const move = d => { n = (n + d + STAGES.length) % STAGES.length; show(); };
 $("prev").onclick = () => move(-1);
@@ -160,14 +249,14 @@ function shop() {
   SKINS.forEach(k => {
     const row = document.createElement("div"), btn = document.createElement("button");
     row.className = "item";
-    row.innerHTML = `<span class="sw" style="background:${k.a}"></span><span class="sw" style="background:${k.b}"></span><b>${k.name}${k.trail ? " ⚡트레일" : ""}</b>`;
+    row.innerHTML = `<span class="sw" style="background:${k.a}"></span><span class="sw" style="background:${k.b}"></span><b>${k.name}${k.tag || ""}</b>`;
     const have = save.owned.includes(k.id);
     btn.textContent = save.skin === k.id || (!save.skin && k.id === "basic") ? "장착중" : have ? "장착" : "🪙 " + k.price;
     btn.className = have ? "" : "main";
     btn.onclick = () => {
       if (!have) {
         if (save.coins < k.price) { $("coins").textContent = "코인이 " + (k.price - save.coins) + "개 부족해요"; return; }
-        save.coins -= k.price; save.owned.push(k.id);
+        save.coins -= k.price; save.owned.push(k.id); save.st.buy = true; checkAch();
       }
       save.skin = k.id; useSkin(); store(); shop();
     };
@@ -175,6 +264,8 @@ function shop() {
   });
 }
 $("shopBtn").onclick = shop;
+$("achBtn").onclick = achPage;
+$("achBack").onclick = () => show();
 $("shopBack").onclick = () => show();
 $("set").onclick = () => { $("delay").value = save.delay || 0; $("menu").hidden = true; $("opt").hidden = false; };
 $("back").onclick = () => { save.delay = Math.min(600, Math.max(-150, +$("delay").value || 0)); store(); show(); };
@@ -243,7 +334,7 @@ $("prac").onclick = () => begins(true);
 
 async function launch() {
   await ready();
-  tries++; i = practice ? cp : 0;
+  tries++; i = practice ? cp : 0; goods = 0;
   const s = T.tiles[i], count = tries === 1 ? 4 : 2, delay = (save.delay || 0) / 1000;
   const lead = count * s.b + Math.max(0, delay) + 0.15;
   const a0 = ac.currentTime + lead - delay;
@@ -321,13 +412,17 @@ function tap() {
   marks.push(d); marks = marks.slice(-8);
   i++;
   T.tiles[i].hit = now(); T.tiles[i].good = Math.abs(d) < 0.05;
+  if (T.tiles[i].good && ++goods > save.st.good) { save.st.good = goods; if (goods === 30) checkAch(); }
   if (practice && i % 8 === 0) cp = i;
   if (i === T.tiles.length - 1) {
     const first = !practice && !st.song && (save["n" + n] || 0) < 100;
     record();
-    const got = st.song ? 10 : practice ? 5 : st.star * 10 * (first ? 2 : 1);
-    save.coins += got; store();
-    clearMsg = (practice ? "연습 " : "") + "클리어! 시도 " + tries + "번 · +" + got + "코인" + (first ? " (첫 클리어 2배!)" : "");
+    const base = st.song ? 10 : practice ? 5 : st.star * 10 * (first ? 2 : 1), got = SKIN.double ? base * 2 : base;
+    save.coins += got;
+    if (practice) save.st.prac++;
+    if (!practice && !st.song && tries === 1) save.st.one = true;
+    store(); checkAch();
+    clearMsg = (practice ? "연습 " : "") + "클리어! 시도 " + tries + "번 · +" + got + "코인" + (first ? " (첫 클리어 2배!)" : "") + (SKIN.double ? " 💰동전 2배!" : "");
     return celebrate();
   }
   if (T.tiles[i].tw) pop("🌀 반대로!", "#ffffff");
@@ -336,7 +431,7 @@ function tap() {
 }
 c.onpointerdown = tap;
 onkeydown = e => {
-  if (e.repeat || !$("opt").hidden || !$("shop").hidden) return;
+  if (e.repeat || !$("opt").hidden || !$("shop").hidden || !$("achs").hidden) return;
   if (mode === "menu") { if (e.key === "ArrowLeft") move(-1); if (e.key === "ArrowRight") move(1); return; }
   if (e.key === "Escape") show();
   if (e.code === "Space") { e.preventDefault(); tap(); }
@@ -476,6 +571,33 @@ function rr(w, line) {
   g.closePath(); line ? g.stroke() : g.fill();
 }
 function dot(x, y, r, color) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+// 공 그리기: 황금돼지와 동전 스킨은 두 공이 옆으로 빙글빙글 돌아요
+function ball(x, y, r, color) {
+  if (SKIN.shape !== "pigcoin") return dot(x, y, r, color);
+  const pig = color === SKIN.a, turn = Math.cos(performance.now() / 1000 * 4 + (pig ? 0 : 1.6));
+  const front = turn > 0, sx = Math.max(0.12, Math.abs(turn));
+  g.save(); g.translate(x, y); g.scale(sx, 1);
+  if (pig) {
+    g.fillStyle = color;
+    for (const k of [-1, 1]) { g.beginPath(); g.moveTo(k * r * 0.85, -r * 0.35); g.lineTo(k * r * 0.95, -r * 1.2); g.lineTo(k * r * 0.25, -r * 0.85); g.fill(); }
+    dot(0, 0, r, color);
+    g.shadowBlur = 0;
+    g.fillStyle = "#ffffff88"; g.beginPath(); g.ellipse(-r * 0.4, -r * 0.5, r * 0.25, r * 0.12, -0.5, 0, 7); g.fill();
+    if (front) {
+      g.fillStyle = "#c98a1066"; g.beginPath(); g.ellipse(0, r * 0.22, r * 0.45, r * 0.32, 0, 0, 7); g.fill();
+      dot(-r * 0.16, r * 0.22, r * 0.09, "#7a4a05"); dot(r * 0.16, r * 0.22, r * 0.09, "#7a4a05");
+      dot(-r * 0.38, -r * 0.25, r * 0.11, "#3a2200"); dot(r * 0.38, -r * 0.25, r * 0.11, "#3a2200");
+    } else { g.strokeStyle = "#a8700c"; g.lineWidth = Math.max(1.5, r * 0.1); g.beginPath(); for (let k = 0; k <= 20; k++) { const q = k / 20 * 9, rad2 = r * 0.06 + q * r * 0.03; g.lineTo(Math.cos(q) * rad2, Math.sin(q) * rad2); } g.stroke(); }
+  } else {
+    dot(0, 0, r, color);
+    g.shadowBlur = 0;
+    g.strokeStyle = "#7a4a0555"; g.lineWidth = Math.max(1.5, r * 0.12); g.beginPath(); g.arc(0, 0, r * 0.78, 0, 7); g.stroke();
+    g.fillStyle = "#7a4a0588"; g.font = "bold " + Math.round(r * 1.1) + "px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(front ? "₩" : "★", 0, r * 0.06); g.textBaseline = "alphabetic";
+    g.fillStyle = "#ffffffaa"; g.beginPath(); g.ellipse(-r * 0.4, -r * 0.45, r * 0.22, r * 0.11, -0.6, 0, 7); g.fill();
+  }
+  g.restore();
+}
 function text(s, x, y, size, color = "#fff6e0") {
   g.textAlign = "center"; g.fillStyle = color; g.font = "bold " + size + "px sans-serif"; g.fillText(s, x, y);
 }
@@ -484,7 +606,8 @@ function playClock() {
   lastFrame = nowMs;
   // 게임 중이고, 최근 10초 안에 화면을 눌렀을 때만 시간이 흘러요 (켜 두기만 하면 안 쌓임)
   if ((mode === "play" || mode === "dead" || mode === "wait") && nowMs - lastTap < 10000) {
-    save.playSec += dt;
+    save.playSec += dt; save.st.time += dt;
+    if (save.st.time >= 1800 && !hasAch("b5")) checkAch();
     if (save.playSec >= PLAY_SEC) {
       save.playSec -= PLAY_SEC; save.coins += PLAY_COIN; rewardAt = nowMs; store();
     }
@@ -500,7 +623,7 @@ function draw() {
     scenery(W, H, tm, pulseAt(tm), 0, 0);
     const t = performance.now() / 600;
     g.globalAlpha = 0.25;
-    dot(W / 2, H / 2, 30, FIRE); dot(W / 2 + Math.cos(t) * H * 0.4, H / 2 + Math.sin(t) * H * 0.4, 30, ICE);
+    ball(W / 2, H / 2, 30, FIRE); ball(W / 2 + Math.cos(t) * H * 0.4, H / 2 + Math.sin(t) * H * 0.4, 30, ICE);
     g.globalAlpha = 1;
     return;
   }
@@ -607,8 +730,8 @@ function draw() {
     }
     g.globalAlpha = 1;
     g.shadowBlur = 25;
-    g.shadowColor = col[i % 2]; dot(X(p), Y(p), S * 0.22, col[i % 2]);
-    g.shadowColor = col[(i + 1) % 2]; dot(X(p) + Math.cos(ang) * S, Y(p) + Math.sin(ang) * S, S * 0.22, col[(i + 1) % 2]);
+    g.shadowColor = col[i % 2]; ball(X(p), Y(p), S * 0.22, col[i % 2]); g.shadowBlur = 25;
+    g.shadowColor = col[(i + 1) % 2]; ball(X(p) + Math.cos(ang) * S, Y(p) + Math.sin(ang) * S, S * 0.22, col[(i + 1) % 2]);
     g.shadowBlur = 0;
   } else if (dead) {
     g.globalAlpha = Math.max(0, 1 - age / 0.7);
